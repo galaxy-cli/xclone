@@ -1,38 +1,35 @@
 # xclone
 
-`xclone` is a lightweight, high-utility multi-remote wrapper that scales native `rclone` cloud storage operations seamlessly across multiple backends simultaneously.
+`xclone` is a lightweight wrapper that runs a single `rclone` action across one or more remotes at once.
+
+---
 
 ## Features
 
-* **Multi-Remote Scaling**: Execute cloud actions across comma-separated endpoints (e.g., `mega,gdrive,dropbox`) in a single command pass.
-* **Intelligent Parameter Fallbacks**: Omit target destination folders on single-path operations to automatically reference the root profile directory (`/`).
-* **Unquoted Flexibility**: Accepts simple unquoted remote configurations and target names cleanly without shell breaking hazards.
-* **Integrated Environments**: Access native profile configuration menus and connection listing matrices inside the unified wrapper interface.
+* **Multi-remote fan-out**: run one action across comma-separated remotes (`mega,gdrive,dropbox`) in a single command.
+* **Root-folder shortcuts**: omit the path on read-only single-path actions (`ls`, `lsf`, `size`, `mkdir`) to target the remote's root automatically.
+* **Destructive-action safeguards**: `purge` and `deletefile` require an explicit path (never silently fall back to a remote's root) and ask for confirmation before running, listing exactly which remotes are affected.
+* **Config passthrough**: `config` and `listremotes` drop straight into rclone's own tools from the same command.
 
 ---
 
 ## Installation
 
 ### Prerequisites
-Ensure that `rclone` is installed and available inside your system path environment:
+Make sure `rclone` is installed and on your `$PATH`:
 ```bash
-# Ubuntu / Debian systems
+# Ubuntu / Debian
 sudo apt install rclone
 
-# macOS platforms
+# macOS
 brew install rclone
 ```
+If it's missing, `xclone` will also offer to install it via `apt` the first time you run it.
 
-### Script Setup
-1. Clone your project repository or copy the code file down directly to your engine.
-2. Mark the local file script asset as executable:
+### Setup
 ```bash
 chmod +x xclone
-```
-
-3. (Optional) Move the file into your local path bin allocation profile space to unlock global operational context execution matching:
-```bash
-sudo mv xclone /usr/local/bin/xclone
+mv xclone ~/.local/bin/        # or anywhere else on your $PATH
 ```
 
 ---
@@ -41,7 +38,7 @@ sudo mv xclone /usr/local/bin/xclone
 
 ```text
 ======================================================================
- xclone v2.5.0 - Multi-Remote Rclone Wrapper
+ xclone v2.6.0 - Multi-Remote Rclone Wrapper
 ======================================================================
 Usage: xclone [OPTIONS] ACTION REMOTES [PATH1] [PATH2]
        xclone listremotes | config
@@ -59,42 +56,39 @@ Actions:
 
 ---
 
-## Action Profiles & Examples
+## Examples
 
-### 1. Account Systems Architecture & Setup
-Launch the configuration manager tool or review currently configured profile endpoints directly:
+### Config & remotes
 ```bash
-xclone config
-xclone listremotes
+xclone config          # Open rclone's interactive config manager
+xclone listremotes      # List configured remotes
 ```
 
-### 2. Single-Path Directory Audits & Inspection Tasks
-Query file trees or directory structures. Omitting paths targets root folders directly:
+### Single-path actions
+A missing path means "the root" for these -- safe, since none of them can destroy anything:
 ```bash
-# List top level profiles fast
-xclone lsf mega
-
-# Recursively crawl nested assets inside specific folders
-xclone ls gdrive Backups/Documents
-
-# Evaluate total scale and data metrics instantly
-xclone size dropbox Media/Archive
+xclone lsf mega                          # Top-level listing
+xclone ls gdrive Backups/Documents       # Recursive listing of a subfolder
+xclone size dropbox Media/Archive        # Total size of a subfolder
 ```
 
-### 3. Dual-Path Synchronization & Content Deployment
-Push local files out into remote storage destinations safely:
+### Dual-path actions
 ```bash
-# Copy local development components up into secondary networks safely
-xclone copy mega,dropbox ~/Projects SourceArchive
-
-# Sync files across backends exactly (Warning: Matches target identically!)
-xclone sync gdrive ~/Documents PersonalVault
+xclone copy mega,dropbox ~/Projects SourceArchive   # Copy to two remotes at once
+xclone sync gdrive ~/Documents PersonalVault         # Sync (makes destination match source exactly)
 ```
 
-### 4. Simulation & Diagnostic Safe Mode Verification
-Verify syntax structural parameters and track exact raw underlying `rclone` system terminal hooks without executing destructive actions:
+### Destructive actions
+`purge` (deletes a whole folder tree) and `deletefile` (deletes one file) always require an explicit path, and always ask for confirmation -- listing every remote that will be affected -- before running:
 ```bash
-xclone -nv sync mega,gdrive ~/Desktop ProductionDeploy
+xclone purge gdrive Old/Backups
+# [!] WARNING: this will permanently purge 'Old/Backups' on: gdrive
+# Confirm? [y/N]
 ```
+`xclone purge gdrive` with no path is rejected outright, rather than defaulting to the remote's root.
 
----          
+### Dry run / verbose
+See exactly what would run, with nothing actually changed, and no confirmation prompt (since `--dry-run` can't delete anything):
+```bash
+xclone -nv purge mega,gdrive Old/Backups
+```

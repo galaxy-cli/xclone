@@ -5,33 +5,12 @@
 #    >  < (__| | (_) | | | |  __/
 #   /_/\_\___|_|\___/|_| |_|\___|
 #
-# xclone - A high-utility multi-remote wrapper for native rclone operations.
+# xclone - A multi-remote wrapper for rclone operations
 #
 # Project: https://github.com/galaxy-cli/xclone
 
 PROGRAM_NAME="${0##*/}"
-VERSION="2.5.1"
-
-# --- DEPENDENCY CHECK ---
-missing=()
-for cmd in rclone; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        missing+=("$cmd")
-    fi
-done
-
-if [ "${#missing[@]}" -gt 0 ]; then
-    echo "${PROGRAM_NAME}: missing required dependencies: ${missing[*]}" >&2
-    read -rp "Would you like to install them via apt? [Y/n] " yn
-    yn=${yn:-Y}
-
-    if [[ $yn =~ ^[Yy]$ ]]; then
-        sudo apt install -y "${missing[@]}"
-    else
-        echo "${PROGRAM_NAME}: cannot continue without required dependencies" >&2
-        exit 1
-    fi
-fi
+VERSION="2.6.0"
 
 # --- USAGE HELPER ---
 usage() {
@@ -55,7 +34,8 @@ Examples:
   ${PROGRAM_NAME} config
   ${PROGRAM_NAME} lsf mega
   ${PROGRAM_NAME} copy gdrive,dropbox ~/Documents Backup
-======================================================================
+
+Report bugs to: <https://github.com/galaxy-cli/xclone/issues>
 EOF
 }
 
@@ -82,7 +62,23 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# --- INTERCEPT GLOBAL SYSTEM ACTIONS ---
+# --- DEPENDENCY CHECK ---
+# Checked here, after -h/--help has already had its chance to exit, so
+# help works even on a machine that doesn't have rclone installed yet.
+if ! command -v rclone >/dev/null 2>&1; then
+    echo "${PROGRAM_NAME}: missing required dependency: rclone" >&2
+    read -rp "Would you like to install it via apt? [Y/n] " yn
+    yn=${yn:-Y}
+
+    if [[ $yn =~ ^[Yy]$ ]]; then
+        sudo apt install -y rclone
+    else
+        echo "${PROGRAM_NAME}: cannot continue without rclone" >&2
+        exit 1
+    fi
+fi
+
+# --- CONFIG / LISTREMOTES SHORTCUTS ---
 ACTION="${PARAMS[0]}"
 
 if [[ "$ACTION" == "config" ]]; then
@@ -98,7 +94,7 @@ elif [[ "$ACTION" == "listremotes" || "$ACTION" == "remotes" ]]; then
     exit 0
 fi
 
-# --- OPERATIONAL PARAMETER VALIDATION CONTROLS ---
+# --- VALIDATE PARAMETERS ---
 if (( ${#PARAMS[@]} < 2 )); then
     echo "[-] Error: Missing required parameters." >&2
     echo "[*] Try '${PROGRAM_NAME} --help' for more information" >&2
@@ -109,14 +105,16 @@ IFS=',' read -ra SELECTED_REMOTES <<< "${PARAMS[1]}"
 PATH1="${PARAMS[2]}"
 PATH2="${PARAMS[3]}"
 
-# --- AUTO-CORRECT EMPTY PATHS ---
+# ls/lsf/size/mkdir with no path given mean "the remote's root" -- fine,
+# since none of those can destroy anything. purge/deletefile deliberately
+# do NOT get this fallback; see the explicit-path check below instead.
 if [[ -z "$PATH1" ]]; then
     if [[ "$ACTION" == "ls" || "$ACTION" == "lsf" || "$ACTION" == "size" || "$ACTION" == "mkdir" ]]; then
         PATH1="/"
     fi
 fi
 
-# --- DETERMINE COMMAND TYPE AND VALIDATE ---
+# --- VALIDATE ACTION & PATHS ---
 case "$ACTION" in
     sync|copy|move|check)
         IS_DUAL_PATH=true
@@ -129,7 +127,18 @@ case "$ACTION" in
             exit 1
         fi
         ;;
-    ls|lsf|size|mkdir|purge|deletefile)
+    purge|deletefile)
+        IS_DUAL_PATH=false
+        # An empty path here isn't "the root" the way it is for ls/lsf/size
+        # below -- rclone treats "remote:" (no path) as the remote's root
+        # too, so leaving this unchecked would let a missing path silently
+        # purge/delete the entire remote. Require it explicitly instead.
+        if [[ -z "$PATH1" ]]; then
+            echo "[-] Error: Action '${ACTION}' requires an explicit path -- refusing to target a remote's root implicitly." >&2
+            exit 1
+        fi
+        ;;
+    ls|lsf|size|mkdir)
         IS_DUAL_PATH=false
         ;;
     *)
@@ -138,22 +147,44 @@ case "$ACTION" in
         ;;
 esac
 
-# --- CORE BACKEND EXECUTION RUNTIME ---
+# --- CONFIRM DESTRUCTIVE ACTIONS ---
+# purge/deletefile can also fan out across every comma-separated remote in
+# one shot, so this asks once up front, listing exactly what's affected,
+# rather than prompting once per remote (which just invites mashing "y").
+# Skipped for --dry-run, since nothing is actually deleted in that case.
+if [[ "$DRY_RUN" != true ]] && { [[ "$ACTION" == "purge" ]] || [[ "$ACTION" == "deletefile" ]]; }; then
+    echo "[!] WARNING: this will permanently ${ACTION} '${PATH1}' on: ${SELECTED_REMOTES[*]}" >&2
+    read -rp "Confirm? [y/N] " confirm
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        echo "[*] Aborted." >&2
+        exit 1
+    fi
+fi
+
+# --- RUN ---
 configured_remotes=$(rclone listremotes 2>/dev/null)
 trap 'echo -e "\n[-] Process execution aborted by user."; exit 130' SIGINT SIGTERM
+failures=0
 
 for remote in "${SELECTED_REMOTES[@]}"; do
-    remote=$(echo "$remote" | xargs)
+    # read -r trims surrounding whitespace via IFS word-splitting, without
+    # the risk "echo | xargs" has of misreading a dash-prefixed remote
+    # name (e.g. a stray "-v" from a typo'd comma list) as its own flag.
+    read -r remote <<< "$remote"
     [[ -z "$remote" ]] && continue
 
-    if [[ ! "$configured_remotes" =~ (^|$'\n')"${remote}": ]]; then
+    # Fixed-string, whole-line match against the remote name -- not a
+    # regex match, so a remote name containing a regex metacharacter
+    # (like a literal dot) can't cause a false match here.
+    if ! grep -qxF "${remote}:" <<< "$configured_remotes"; then
         echo "[WARN] Remote connection '${remote}' not found in rclone config. Skipping." >&2
+        ((failures++))
         continue
     fi
 
     RCLONE_ARGS=("$ACTION")
     [[ "$DRY_RUN" == true ]] && RCLONE_ARGS+=("--dry-run")
-    
+
     if [ "$IS_DUAL_PATH" = true ]; then
         echo "[+] Processing [${remote}]: '${PATH1}' -> '${remote}:${PATH2}'"
         if [[ "$ACTION" == "sync" || "$ACTION" == "copy" || "$ACTION" == "move" ]]; then
@@ -170,9 +201,18 @@ for remote in "${SELECTED_REMOTES[@]}"; do
         echo "    [COMMAND] rclone ${RCLONE_ARGS[*]}" >&2
     fi
 
-    rclone "${RCLONE_ARGS[@]}"
-    echo "[+] Completed [${remote}]"
+    if rclone "${RCLONE_ARGS[@]}"; then
+        echo "[+] Completed [${remote}]"
+    else
+        echo "[-] FAILED [${remote}]" >&2
+        ((failures++))
+    fi
     echo "----------------------------------------"
 done
+
+if (( failures > 0 )); then
+    echo "[*] Finished with ${failures} failure(s)." >&2
+    exit 1
+fi
 
 echo "[*] All tasks complete."
