@@ -1,94 +1,101 @@
 # xclone
 
-`xclone` is a lightweight wrapper that runs a single `rclone` action across one or more remotes at once.
-
----
+A multi-remote Bash wrapper for [`rclone`](https://rclone.org/) that runs file transfers, checks, and queries across multiple cloud remotes in a single command.
 
 ## Features
 
-* **Multi-remote fan-out**: run one action across comma-separated remotes (`mega,gdrive,dropbox`) in a single command.
-* **Root-folder shortcuts**: omit the path on read-only single-path actions (`ls`, `lsf`, `size`, `mkdir`) to target the remote's root automatically.
-* **Destructive-action safeguards**: `purge` and `deletefile` require an explicit path (never silently fall back to a remote's root) and ask for confirmation before running, listing exactly which remotes are affected.
-* **Config passthrough**: `config` and `listremotes` drop straight into rclone's own tools from the same command.
+- **Multi-remote fan-out:** Target comma-separated remotes (`gdrive,dropbox,s3`) in one invocation.
+- **Built-in safety guards:**
+  - Prompts before destructive operations (`sync`, `move`, `purge`, `deletefile`).
+  - Requires explicit paths for `mkdir`, `purge`, and `deletefile` to prevent accidental root deletion.
+  - Prevents multi-remote `move` execution so local source files are not deleted after the first upload.
+  - Validates source paths and configured remotes before executing.
+- **Native `rclone` pass-through:** Forward any extra `rclone` flags after `--`.
+- **POSIX-style CLI:** Supports bundled short flags (`-nv`, `-vy`) and standard exit codes (`0` success, `1` runtime error, `2` usage/syntax error).
 
----
+## Prerequisites
+
+- **Bash** 4.0+ (uses associative arrays)
+- **[rclone](https://rclone.org/install/)** (on Debian/Ubuntu systems, `xclone` will offer to install it via `apt` if missing)
 
 ## Installation
 
-### Prerequisites
-Make sure `rclone` is installed and on your `$PATH`:
 ```bash
-# Ubuntu / Debian
-sudo apt install rclone
-
-# macOS
-brew install rclone
-```
-If it's missing, `xclone` will also offer to install it via `apt` the first time you run it.
-
-### Setup
-```bash
+git clone [https://github.com/galaxy-cli/xclone.git](https://github.com/galaxy-cli/xclone.git)
+cd xclone
 chmod +x xclone
-mv xclone ~/.local/bin/        # or anywhere else on your $PATH
+sudo mv xclone /usr/local/bin/
 ```
 
----
-
-## Usage Reference
+## Usage
 
 ```text
-======================================================================
- xclone v2.6.0 - Multi-Remote Rclone Wrapper
-======================================================================
-Usage: xclone [OPTIONS] ACTION REMOTES [PATH1] [PATH2]
-       xclone listremotes | config
-
-Options:
-  -n, --dry-run     Simulate command execution without changing files
-  -v, --verbose     Print underlying live rclone system calls
-  -h, --help        Show this reference screen
-
-Actions:
-  Dual-Path         sync, copy, move, check
-  Single-Path       lsf, ls, size, mkdir, purge, deletefile
-======================================================================
+xclone [OPTIONS] <sync|copy|move|check> REMOTE[,REMOTE...] SRC DST [-- RCLONE_ARGS...]
+xclone [OPTIONS] <mkdir|purge|deletefile> REMOTE[,REMOTE...] PATH [-- RCLONE_ARGS...]
+xclone [OPTIONS] <ls|lsf|size> REMOTE[,REMOTE...] [PATH] [-- RCLONE_ARGS...]
+xclone <config|listremotes>
 ```
 
----
+### Options
+
+| Flag | Description |
+| :--- | :--- |
+| `-n`, `--dry-run` | Simulate command execution without modifying files |
+| `-v`, `--verbose` | Print underlying `rclone` commands before execution |
+| `-y`, `--yes` | Skip confirmation prompts for destructive actions |
+| `-h`, `--help` | Display help text and exit |
+
+### Actions
+
+| Category | Actions | Notes |
+| :--- | :--- | :--- |
+| **Dual-Path** | `sync`, `copy`, `move`, `check` | Requires `SRC` and `DST`. `move` accepts only a single remote. |
+| **Single-Path (Explicit)** | `mkdir`, `purge`, `deletefile` | Requires an explicit `PATH`. |
+| **Single-Path (Optional)** | `ls`, `lsf`, `size` | Defaults to the remote's root if `PATH` is omitted. |
+| **Utilities** | `config`, `listremotes` | Launches `rclone config` or lists configured remotes. |
 
 ## Examples
 
-### Config & remotes
+Configure or list remotes:
+
 ```bash
-xclone config          # Open rclone's interactive config manager
-xclone listremotes      # List configured remotes
+xclone config
+xclone listremotes
 ```
 
-### Single-path actions
-A missing path means "the root" for these -- safe, since none of them can destroy anything:
+List files at a remote's root or subdirectory:
+
 ```bash
-xclone lsf mega                          # Top-level listing
-xclone ls gdrive Backups/Documents       # Recursive listing of a subfolder
-xclone size dropbox Media/Archive        # Total size of a subfolder
+xclone lsf mega
+xclone size gdrive,dropbox Backups/2026
 ```
 
-### Dual-path actions
+Copy a local directory to multiple remotes:
+
 ```bash
-xclone copy mega,dropbox ~/Projects SourceArchive   # Copy to two remotes at once
-xclone sync gdrive ~/Documents PersonalVault         # Sync (makes destination match source exactly)
+xclone copy gdrive,dropbox ~/Documents Backups/Documents
 ```
 
-### Destructive actions
-`purge` (deletes a whole folder tree) and `deletefile` (deletes one file) always require an explicit path, and always ask for confirmation -- listing every remote that will be affected -- before running:
-```bash
-xclone purge gdrive Old/Backups
-# [!] WARNING: this will permanently purge 'Old/Backups' on: gdrive
-# Confirm? [y/N]
-```
-`xclone purge gdrive` with no path is rejected outright, rather than defaulting to the remote's root.
+Preview a multi-remote sync with native `rclone` filter flags:
 
-### Dry run / verbose
-See exactly what would run, with nothing actually changed, and no confirmation prompt (since `--dry-run` can't delete anything):
 ```bash
-xclone -nv purge mega,gdrive Old/Backups
+xclone -nv sync gdrive,s3 ./site public/ -- --exclude "*.tmp" --fast-list
 ```
+
+Run an unattended sync in a cron job or script:
+
+```bash
+xclone -y sync gdrive,b2 /var/backups server-backups
+```
+
+## Exit Codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | All operations completed successfully |
+| `1` | Runtime failure (one or more remotes failed, missing dependency, or user aborted) |
+| `2` | Invalid CLI usage, unrecognized option, or missing/invalid arguments |
+
+## License
+
+MIT — see [LICENSE](LICENSE) for details.
