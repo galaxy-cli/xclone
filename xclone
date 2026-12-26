@@ -17,25 +17,48 @@ VERSION="2.8.0"
 # --- USAGE HELPER ---
 usage() {
     cat << 'EOF'
+xclone - Run rclone commands across one or more remotes (v2.8.0)
+
 Usage:
-  xclone [OPTIONS] <sync|copy|move|check> REMOTE[,REMOTE...] SRC DST [-- RCLONE_ARGS...]
-  xclone [OPTIONS] <mkdir|purge|deletefile> REMOTE[,REMOTE...] PATH [-- RCLONE_ARGS...]
-  xclone [OPTIONS] <ls|lsf|size> REMOTE[,REMOTE...] [PATH] [-- RCLONE_ARGS...]
+  xclone [OPTIONS] <ACTION> REMOTES SRC DST [-- RCLONE_ARGS...]
+  xclone [OPTIONS] <ACTION> REMOTES PATH [-- RCLONE_ARGS...]
   xclone <config|listremotes>
 
-Multi-remote wrapper for rclone operations (v2.8.0).
+Actions (two paths: SRC and DST):
+  copy        Copy files from SRC to DST on each remote (keeps existing files)
+  sync        Make DST match SRC on each remote (may delete files at DST)
+  move        Move files from SRC to a single remote DST (deletes source files)
+  check       Compare SRC and DST on each remote and report differences
+
+Actions (single path: PATH):
+  ls          List objects in REMOTE:PATH
+  lsf         List objects in REMOTE:PATH in a clean, script-friendly format
+  size        Show total size and object count for REMOTE:PATH
+  mkdir       Create directory REMOTE:PATH
+  deletefile  Delete a single file at REMOTE:PATH
+  purge       Remove REMOTE:PATH and all of its contents
+
+Setup actions (no REMOTES argument):
+  config      Launch interactive 'rclone config'
+  listremotes List configured remotes (alias: remotes)
+
+REMOTES:
+  Comma-separated list of configured rclone remotes (e.g., gdrive or gdrive,s3).
 
 Options:
-  -n, --dry-run   Simulate execution without modifying files
-  -v, --verbose   Print underlying rclone commands before running
+  -n, --dry-run   Simulate changes without modifying files
+  -v, --verbose   Print each rclone command before running it
   -y, --yes       Skip confirmation prompts for destructive actions
-  -h, --help      Display this help text and exit
+  -h, --help      Show this help message and exit
 
 Examples:
   xclone config
-  xclone lsf mega
-  xclone copy gdrive,dropbox ~/Documents Backup
+  xclone listremotes
+  xclone lsf gdrive:
+  xclone size gdrive,s3 Archives/2026
+  xclone copy gdrive,dropbox ~/Documents Backups/Documents
   xclone -nv sync gdrive,s3 ./site public/ -- --exclude "*.tmp"
+  xclone -y purge gdrive OldTemp
 
 Report bugs to: <https://github.com/galaxy-cli/xclone/issues>
 EOF
@@ -144,6 +167,9 @@ case "$ACTION" in
         IS_DUAL_PATH=false
         MAX_PARAMS=3
         [[ -z "$PATH1" ]] && die "Action '${ACTION}' requires an explicit PATH -- refusing to target a remote's root implicitly." 2
+        if [[ "$ACTION" =~ ^(purge|deletefile)$ && ( "$PATH1" == "/" || "$PATH1" == "." ) ]]; then
+            die "Action '${ACTION}' refuses to target '${PATH1}'." 2
+        fi
         ;;
     ls|lsf|size)
         IS_DUAL_PATH=false
@@ -165,7 +191,9 @@ done < <(rclone listremotes 2>/dev/null)
 if [[ "$IS_DUAL_PATH" == true && ! -e "$PATH1" ]]; then
     if [[ "$PATH1" == *":"* ]]; then
         src_remote="${PATH1%%:*}"
-        [[ -z "${VALID_REMOTES[$src_remote]:-}" ]] && die "Source remote '${src_remote}' not found in rclone config."
+        if [[ -z "${VALID_REMOTES[$src_remote]:-}" ]]; then
+            die "Local source path '${PATH1}' does not exist (and '${src_remote}' is not a configured rclone remote)."
+        fi
     else
         die "Local source path '${PATH1}' does not exist."
     fi
@@ -178,10 +206,14 @@ if [[ "$DRY_RUN" != true && "$AUTO_YES" != true ]]; then
             echo "[!] WARNING: This will permanently ${ACTION} '${PATH1}' on: ${SELECTED_REMOTES[*]}" >&2
             ;;
         sync)
-            echo "[!] WARNING: 'sync' will overwrite '<remote>:${PATH2}' to match '${PATH1}' on [${SELECTED_REMOTES[*]}] and may delete destination files." >&2
+            targets=()
+            for r in "${SELECTED_REMOTES[@]}"; do
+                targets+=("${r}:${PATH2}")
+            done
+            echo "[!] WARNING: 'sync' will overwrite [${targets[*]}] to match '${PATH1}' and may delete destination files." >&2
             ;;
         move)
-            echo "[!] WARNING: 'move' will transfer '${PATH1}' to '${SELECTED_REMOTES[0]}:${PATH2}' and DELETE the local source files." >&2
+            echo "[!] WARNING: 'move' will transfer '${PATH1}' to '${SELECTED_REMOTES[0]}:${PATH2}' and DELETE the source files." >&2
             ;;
     esac
 
